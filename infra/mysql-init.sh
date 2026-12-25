@@ -1,4 +1,7 @@
 #!/bin/bash
+# MySQL sources non-executable init scripts. Keep strict mode local so the
+# entrypoint can still read its own optional environment variables afterward.
+(
 set -eu
 # These bootstrap credentials are generated as hexadecimal strings by tools/init-env.js.
 for value in "$REGISTRATION_DB_PASSWORD" "$SITUATIONS_DB_PASSWORD" "$DELIVERY_DB_PASSWORD"; do
@@ -15,3 +18,4 @@ GRANT ALL ON registration.* TO 'registration'@'%';
 GRANT ALL ON situations.* TO 'situations'@'%';
 GRANT ALL ON delivery.* TO 'delivery'@'%';
 SQL
+)
