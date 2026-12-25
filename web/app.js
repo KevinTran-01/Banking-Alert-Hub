@@ -6,8 +6,11 @@ const pages = {
   events: ['stream', 'Event stream', 'Event stream'],
   policies: ['tune', 'Policies', 'Alert policies']
 };
-const apiMode = location.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname)
-  && new URLSearchParams(location.search).get('source') === 'api';
+const source = new URLSearchParams(location.search).get('source');
+const loopback = ['localhost', '127.0.0.1'].includes(location.hostname) && location.protocol === 'http:';
+const services = loopback && source === 'services';
+const apiMode = services || (loopback && source === 'api');
+let accessToken = '';
 const demo = apiMode ? null : BankingEventsDemo.createDemo();
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
@@ -36,19 +39,33 @@ function age(t) {
 }
 
 async function api(path, method = 'GET', body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (services) headers.Authorization = 'Bearer ' + accessToken;
   const response = await fetch('/api/v1/' + path, {
-    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    method, headers, body: JSON.stringify(body), redirect: 'error', cache: 'no-store'
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error);
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    if (response.status === 401) throw new Error('Check your access token and try again.');
+    if (response.status === 403) throw new Error('Permission denied. Policy changes require an admin token.');
+    if (response.status === 409) throw new Error('This record changed. Close the panel and reopen it to see the latest version.');
+    throw new Error(result?.error || 'Service unavailable');
+  }
   return result;
 }
 
+async function loadSnapshot() {
+  if (!services) return api('snapshot');
+  const [snapshot, policies] = await Promise.all([api('snapshot'), api('policies')]);
+  return { ...snapshot, policies };
+}
+
 async function refresh(automatic = false) {
+  if (services && !accessToken) return;
   const request = ++lastRequest;
   if (apiMode) {
     try {
-      const snapshot = await api('snapshot');
+      const snapshot = await loadSnapshot();
       if (request !== lastRequest) return;
       data = snapshot;
       offline = false;
@@ -72,8 +89,8 @@ function toast(message) {
 
 function updateLive() {
   const live = $('#live');
-  const name = apiMode ? 'Local API' : 'Demo';
-  const text = offline ? 'API offline' : paused ? name + ' paused' : apiMode ? 'Local API' : 'Live demo';
+  const name = services ? 'Services' : apiMode ? 'Local API' : 'Demo';
+  const text = offline ? 'API offline' : paused ? name + ' paused' : apiMode ? name : 'Live demo';
   const title = (paused ? 'Resume' : 'Pause') + (apiMode ? ' refresh' : ' simulation');
   live.className = 'live' + (paused || offline ? ' paused' : '');
   live.title = title;
@@ -125,7 +142,8 @@ function shell() {
   $('#main').innerHTML = `<div class="title-row"><h1>${pages[page][2]}</h1><div class="actions">
     ${page !== 'policies' ? bankFilter : ''}${['events', 'overview'].includes(page) ? range : ''}${simulate}
     </div></div>${sections[page]}`;
-  $('#source').textContent = apiMode ? 'Local API · In-memory sandbox' : 'Simulated data · 5 fictional banks';
+  $('#source').textContent = services ? 'Spring Boot · Local Kafka pipeline' :
+    apiMode ? 'Local API · In-memory sandbox' : 'Simulated data · 5 fictional banks';
   updateLive();
   render();
 }
@@ -176,9 +194,9 @@ function situationTable(items) {
 }
 
 function eventTable(items) {
-  const rows = items.map(e => `<tr data-event="${esc(e.eventId)}">
+  const rows = items.map(e => `<tr data-event="${esc(e.eventId)}" data-tenant="${e.bank}">
     <td class="mono">${time(e.timestamp)}</td><td>${kind(e.kind)}</td><td>${bankTag(e.bank)}</td>
-    <td><button class="row-action" data-event="${esc(e.eventId)}">${esc(e.message)}</button>
+    <td><button class="row-action" data-event="${esc(e.eventId)}" data-tenant="${e.bank}">${esc(e.message)}</button>
       <small>${esc(e.service)} <span>·</span> ${esc(e.region)}</small></td>
     <td>${status(e.outcome)}</td><td>${icon('right', 16)}</td></tr>`);
   return makeTable(['Time (UTC)', 'Type', 'Bank', 'Signal', 'Outcome'], rows, 'No matching events', 'events');
@@ -272,22 +290,30 @@ function situationDetail(id) {
     <h3>${s.title}</h3>${bankTag(s.bank)}
     ${details([['Service', esc(s.service)], ['Region', esc(s.region)], ['Environment', esc(s.environment)],
       ['Current threshold', p.enabled ? '≥ ' + unit(p.threshold, p.unit) : 'Disabled'],
-      ['Events grouped', number(s.eventCount)], ['Notification', 'Simulated']])}
+      ['Events grouped', number(s.eventCount)], ['Notification', esc(capital(s.deliveryStatus))]])}
     <h4>Activity</h4>
     <div class="activity">${states.filter(([t]) => t).map(([t,title]) =>
       `<div><i></i>${title}<time title="${t}">${time(t)} UTC</time></div>`).join('')}</div>
     <h4>Related events <span>${s.events.length} of ${s.eventCount}</span></h4>
-    <div class="related">${s.events.map(e => `<button data-event="${esc(e.eventId)}">
+    <div class="related">${s.events.map(e => `<button data-event="${esc(e.eventId)}" data-tenant="${e.bank}">
       <time>${time(e.timestamp)}</time><span>${esc(e.message)}</span>${icon('right', 15)}</button>`).join('')}</div>
     </div>
     ${s.resolvedAt ? '' : `<div class="dialog-actions">
       ${s.status === 'open' ? `<button class="primary" data-transition="acknowledge" data-id="${id}">${icon('eye',17)}Acknowledge</button>` : ''}
       <button class="${s.status === 'open' ? 'secondary' : 'primary'}" data-transition="resolve" data-id="${id}">${icon('resolved',17)}Resolve</button></div>`}`, true);
+  if (services) {
+    const activity = panel.querySelector('.activity');
+    api('situations/' + id + '/audit').then(rows => {
+      activity.innerHTML = rows.map(row => `<div><i></i><span>${esc(capital(row.action))} · ${esc(row.actor)}
+        <small>Notification ${esc(row.deliveryStatus || 'pending')}</small></span>
+        <time>${time(row.timestamp)} UTC</time></div>`).join('');
+    }).catch(() => { activity.insertAdjacentHTML('beforeend', '<small>Audit history unavailable</small>'); });
+  }
 }
 
-function eventDetail(id) {
-  const e = data.events.find(e => e.eventId === id) ||
-    data.situations.flatMap(s => s.events).find(e => e.eventId === id);
+function eventDetail(id, tenant) {
+  const sameEvent = e => e.bank === tenant && e.eventId === id;
+  const e = data.events.find(sameEvent) || data.situations.flatMap(s => s.events).find(sameEvent);
   if (!e) return toast('This event is no longer retained.');
   const p = rule(e.policyId);
   modal('Event details', `<div class="drawer-body">
@@ -332,17 +358,31 @@ function preview(reset = false) {
 
 function policyDialog(id) {
   const p = rule(id);
-  modal('Edit policy', `<form id="policy" data-id="${id}"><div class="form-body">
+  modal('Edit policy', `<form id="policy" data-id="${id}" data-version="${p.version || 0}"><div class="form-body">
     <div class="tags">${severity(p.severity)}${kind(p.kind)}</div><h3>${p.title}</h3>
     <label>Alert at or above (${p.unit})<input type="number" id="threshold" step="any" min="0" value="${p.threshold}" required></label>
     <label class="checkbox"><input id="enabled" type="checkbox" ${p.enabled ? 'checked' : ''}>Enable policy</label>
-    <p>Only new events are evaluated against this rule. Existing situations keep their status.</p></div>
+    <p>Only new events are evaluated against this rule. Existing situations keep their status.</p>
+    <p role="alert" class="form-error"></p></div>
     <div class="dialog-actions"><button type="button" class="secondary" data-action="close">Cancel</button>
       <button class="primary">Save changes</button></div></form>`);
 }
 
+function login() {
+  modal('Connect to Banking Event Processing Platform', `<form id="login"><div class="form-body">
+    <p>Use the value of <b>OPERATOR_TOKEN</b> from the local .env file. To edit policies, use <b>ADMIN_TOKEN</b> instead.</p>
+    <label>Access token<input type="password" id="token" required autocomplete="off" spellcheck="false"></label>
+    <p>Credentials stay in memory until you reload this page.</p>
+    <p role="alert" class="form-error"></p></div>
+    <div class="dialog-actions"><button class="primary">Connect</button></div></form>`);
+  panel.querySelector('.icon-button').remove();
+  $('#token').focus();
+}
+
 function help(health) {
-  const intro = apiMode ? `<p>Start a second terminal in the repository folder and run this sample client.</p>
+  const intro = services ? `<p>This dashboard reads the local Spring Boot services. To send synthetic observations from five banks through Kafka, run this command from the repository folder.</p>
+    <pre>node tools/replay.js</pre><p>Use an operator token to review situations and an admin token to change thresholds. Reload to sign out.</p>`
+    : apiMode ? `<p>Start a second terminal in the repository folder and run this sample client.</p>
     <pre>node server/replay.js</pre><p>This view polls the local API every two seconds. Pausing stops the display from refreshing. The server continues to receive events until you shut it down.</p>`
     : `<p>Five fictional banks send telemetry, error logs and system logs. Try <b>Simulate event</b> with a burst of 12 to see how the platform groups them.</p>
     <p>Open a situation, inspect its related events, then acknowledge and resolve it. Change a threshold in <b>Policies</b> to test a different outcome.</p>`;
@@ -361,7 +401,19 @@ panel.addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.target;
   try {
-    if (form.id === 'simulate') {
+    if (form.id === 'login') {
+      accessToken = $('#token').value.trim();
+      try {
+        data = await loadSnapshot();
+      } catch (error) {
+        accessToken = '';
+        throw error;
+      }
+      $('#token').value = '';
+      panel.close();
+      now = Date.now();
+      render();
+    } else if (form.id === 'simulate') {
       const count = Number($('#repeat').value);
       bank = bank && bank !== $('#simBank').value ? '' : bank;
       const recipient = demo.simulate($('#simBank').value, $('#simRule').value, $('#value').valueAsNumber, count, Date.now());
@@ -376,13 +428,18 @@ panel.addEventListener('submit', async event => {
     } else {
       const id = form.dataset.id;
       const changes = { threshold: $('#threshold').valueAsNumber, enabled: $('#enabled').checked };
+      if (services) changes.version = Number(form.dataset.version);
       if (apiMode) await api('policies/' + id, 'PATCH', changes);
       else demo.engine.setPolicy(id, changes);
       panel.close();
       await refresh();
       toast('Policy saved');
     }
-  } catch (error) { toast(error.message); }
+  } catch (error) {
+    const note = form.querySelector('.form-error');
+    if (note) note.textContent = error.message;
+    else toast(error.message);
+  }
 });
 
 function go(destination, filters = {}) {
@@ -396,7 +453,7 @@ function go(destination, filters = {}) {
 
 function route() {
   const hash = location.hash.slice(1);
-  if (panel.open) panel.close();
+  if (panel.open && !$('#login')) panel.close();
   page = Object.hasOwn(pages, hash) ? hash : 'overview';
   filter = {};
   offset = 0;
@@ -409,7 +466,7 @@ document.addEventListener('click', async event => {
   if (!target) return;
   const d = target.dataset;
   if (d.situation) return situationDetail(d.situation);
-  if (d.event) return eventDetail(d.event);
+  if (d.event) return eventDetail(d.event, d.tenant);
   if (d.policy) return policyDialog(d.policy);
   if (d.transition) {
     try {
@@ -497,13 +554,15 @@ $('#main').addEventListener('pointerout', e => {
 });
 panel.addEventListener('click', e => {
   const box = panel.getBoundingClientRect();
-  if (e.target === panel && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)) panel.close();
+  if (!$('#login') && e.target === panel && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)) panel.close();
 });
+panel.addEventListener('cancel', e => { if ($('#login')) e.preventDefault(); });
 
 $('#help').innerHTML = icon('help', 20);
 window.addEventListener('hashchange', route);
 route();
-refresh();
+if (services) login();
+else refresh();
 setInterval(() => {
   if (paused || document.hidden) return;
   if (demo) demo.tick(Date.now());

@@ -1,0 +1,159 @@
+name: banking-event-processing-platform
+
+x-common: &common
+  BANKING_EVENTS_AUTH_MODE: local
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  SERVER_PORT: 8080
+
+x-operator: &operator
+  BANKING_EVENTS_TOKENS_OPERATOR: ${OPERATOR_TOKEN:?Run node tools/init-env.js}
+  BANKING_EVENTS_TOKENS_ADMIN: ${ADMIN_TOKEN:?Run node tools/init-env.js}
+
+x-service: &service
+  mem_limit: 640m
+  restart: on-failure:3
+  healthcheck:
+    test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health | grep -q UP"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 55s
+
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes: ["kafka_data:/var/lib/kafka/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list >/dev/null"]
+      interval: 15s
+      timeout: 12s
+      retries: 12
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Run node tools/init-env.js}
+      REGISTRATION_DB_PASSWORD: ${REGISTRATION_DB_PASSWORD:?Missing password}
+      SITUATIONS_DB_PASSWORD: ${SITUATIONS_DB_PASSWORD:?Missing password}
+      DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:?Missing password}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./infra/mysql-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysql -h127.0.0.1 -uroot -e 'USE delivery'"]
+      interval: 6s
+      timeout: 5s
+      retries: 24
+
+  mongo:
+    image: mongo:8.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Missing password}
+      POLICY_DB_PASSWORD: ${POLICY_DB_PASSWORD:?Missing password}
+    volumes:
+      - mongo_data:/data/db
+      - ./infra/mongo-init.js:/docker-entrypoint-initdb.d/01-init.js:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --host mongo -u policy_service -p $$POLICY_DB_PASSWORD --authenticationDatabase policies --eval 'db.adminCommand({ping:1}).ok' | grep 1"]
+      interval: 10s
+      timeout: 8s
+      retries: 16
+
+  redis:
+    image: redis:7.4-alpine
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Missing password}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDISCLI_AUTH\""]
+    volumes: ["redis_data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  event-registration:
+    <<: *service
+    build: { context: ., args: { SERVICE: event-registration } }
+    depends_on:
+      kafka: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      <<: *common
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/registration?connectionTimeZone=UTC&allowPublicKeyRetrieval=true&sslMode=DISABLED
+      SPRING_DATASOURCE_USERNAME: registration
+      SPRING_DATASOURCE_PASSWORD: ${REGISTRATION_DB_PASSWORD}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      BANKING_EVENTS_TOKENS_AGENT_MERIDIAN: ${MERIDIAN_TOKEN:?Missing token}
+      BANKING_EVENTS_TOKENS_AGENT_APEX: ${APEX_TOKEN:?Missing token}
+      BANKING_EVENTS_TOKENS_AGENT_ATLAS: ${ATLAS_TOKEN:?Missing token}
+      BANKING_EVENTS_TOKENS_AGENT_CREST: ${CREST_TOKEN:?Missing token}
+      BANKING_EVENTS_TOKENS_AGENT_HARBOR: ${HARBOR_TOKEN:?Missing token}
+
+  policy-evaluation:
+    <<: *service
+    build: { context: ., args: { SERVICE: policy-evaluation } }
+    depends_on:
+      kafka: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+    environment:
+      <<: [*common, *operator]
+      SPRING_DATA_MONGODB_URI: mongodb://policy_service:${POLICY_DB_PASSWORD}@mongo:27017/policies?authSource=policies
+
+  situation-management:
+    <<: *service
+    build: { context: ., args: { SERVICE: situation-management } }
+    depends_on:
+      kafka: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+    environment:
+      <<: [*common, *operator]
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/situations?connectionTimeZone=UTC&allowPublicKeyRetrieval=true&sslMode=DISABLED
+      SPRING_DATASOURCE_USERNAME: situations
+      SPRING_DATASOURCE_PASSWORD: ${SITUATIONS_DB_PASSWORD}
+
+  alert-delivery:
+    <<: *service
+    build: { context: ., args: { SERVICE: alert-delivery } }
+    depends_on:
+      kafka: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+    environment:
+      <<: *common
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/delivery?connectionTimeZone=UTC&allowPublicKeyRetrieval=true&sslMode=DISABLED
+      SPRING_DATASOURCE_USERNAME: delivery
+      SPRING_DATASOURCE_PASSWORD: ${DELIVERY_DB_PASSWORD}
+      DELIVERY_MODE: log
+
+  dashboard:
+    image: nginx:1.28-alpine
+    ports: ["127.0.0.1:${DASHBOARD_PORT:-8180}:8080"]
+    volumes:
+      - ./web:/usr/share/nginx/html:ro
+      - ./infra/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on: [event-registration, policy-evaluation, situation-management, alert-delivery]
+
+volumes:
+  mysql_data:
+  mongo_data:
+  redis_data:
+  kafka_data:

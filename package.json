@@ -2,11 +2,13 @@
   "name": "banking-event-processing-platform",
   "version": "1.0.0",
   "private": true,
-  "description": "A banking incident simulator with live event filtering and correlation.",
+  "description": "Local testing and demo tools for the Banking Event Processing Platform Spring Boot microservices.",
   "engines": { "node": ">=20" },
   "scripts": {
-    "start": "node server/index.js",
-    "replay": "node server/replay.js",
+    "start": "node tools/init-env.js && docker compose up -d --build --wait",
+    "replay": "node tools/replay.js",
+    "smoke": "node tools/smoke.js",
+    "sandbox": "node server/index.js",
     "test": "node --test",
     "build": "node tools/standalone.js"
   }

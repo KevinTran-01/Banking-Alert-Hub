@@ -1,0 +1,16 @@
+spring:
+  config:
+    import: classpath:banking-events-defaults.properties
+  application:
+    name: situation-management
+  datasource:
+    hikari:
+      maximum-pool-size: 12
+      connection-timeout: 5000
+  kafka:
+    consumer:
+      group-id: situation-management
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener:
+      ack-mode: record

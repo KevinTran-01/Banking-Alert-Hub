@@ -1,99 +1,82 @@
-# Local API
+# Banking Event Processing Platform service API
 
-Send synthetic observations through the same policy engine as the standalone demo. This sandbox starts empty and keeps data in memory. Use fictional signals only. It has no authentication or external integrations.
+All paths below start at `http://127.0.0.1:8180/api/v1`. The local Compose stack uses generated bearer tokens. The dashboard reads the situation snapshot and policies from two separate services.
 
-## Run a seven-event replay
+| Caller | Granted scopes | Routes |
+| --- | --- | --- |
+| Bank agent, e.g. `MERIDIAN_TOKEN` | `ingest` | POST /events and GET /events/{eventId} for that bank |
+| Central operator | `read`, `operate` | GET /snapshot, /policies, /situations, /situations/{id}, /situations/{id}/audit, /situations/statistics and POST /situations/{id}/acknowledge or /resolve |
+| Administrator | Operator scopes plus `configure` | Operator routes and PATCH /policies/{id} |
 
-From the repository root with Node.js 20 or newer, start the server.
+## Register an observation
 
-```sh
-node server/index.js
-```
-
-Open the [API dashboard](http://127.0.0.1:3000/?source=api). In a second terminal run the client.
-
-```sh
-node server/replay.js
-```
-
-On a fresh server, one normal reading passes through without an alert. Six readings breach thresholds and produce three situations. The third event takes two publish attempts. Run the client again within five minutes to see new observations join unresolved situations. Set `PORT` in both terminals to use a different port.
-
-## Send one event
-
-Each request carries one JSON object. For PowerShell, use the following commands.
+In PowerShell, read the locally generated credentials without printing them. Run the following from the repository root after starting Compose.
 
 ```powershell
-$api = 'http://127.0.0.1:3000/api/v1'
+$settings = Get-Content -Raw .env | ConvertFrom-StringData
+$api = 'http://127.0.0.1:8180/api/v1'
+$agent = @{ Authorization = "Bearer $($settings.MERIDIAN_TOKEN)" }
+$operator = @{ Authorization = "Bearer $($settings.OPERATOR_TOKEN)" }
+
 $event = @{
-  eventId = 'evt-demo-1'
+  eventId = [guid]::NewGuid().ToString()
   bank = 'meridian'
   service = 'card-auth'
   environment = 'production'
   region = 'us-east-1'
   kind = 'telemetry'
   policyId = 'auth-latency'
-  value = 1840
-  message = 'Card authorization p95 exceeded 800 ms'
+  value = 1250
+  message = 'Synthetic card authorization observation'
   timestamp = [DateTime]::UtcNow.ToString('o')
 }
-Invoke-RestMethod -Method Post -Uri "$api/events" -ContentType 'application/json' -Body (ConvertTo-Json $event)
-Invoke-RestMethod -Uri "$api/events/evt-demo-1"
+Invoke-RestMethod -Method Post -Uri "$api/events" -Headers $agent -ContentType 'application/json' -Body (ConvertTo-Json $event)
+Invoke-RestMethod -Uri "$api/events/$($event.eventId)" -Headers $agent
 ```
 
-For a POSIX shell with curl, send the same observation.
+The event body is a JSON object of up to 32 KiB. IDs accept 1–128 ASCII letters, digits, underscores or hyphens. Bank, service, environment and region must contain operational identifiers only. Service, environment and region start with a lowercase letter or digit, allow dots and hyphens, and have a 63-character limit. A timestamp is an ISO instant between the Unix epoch and 30 seconds ahead of the server clock. Value is a finite number from zero through 10¹². Message is required and cannot exceed 1,024 characters. Registration replaces it with a diagnostic built from the policy ID and numeric value.
 
-```sh
-api=http://127.0.0.1:3000/api/v1
-curl -i -H 'Content-Type: application/json' "$api/events" --data-binary @- <<JSON
-{
-  "eventId": "evt-demo-1",
-  "bank": "meridian",
-  "service": "card-auth",
-  "environment": "production",
-  "region": "us-east-1",
-  "kind": "telemetry",
-  "policyId": "auth-latency",
-  "value": 1840,
-  "message": "Card authorization p95 exceeded 800 ms",
-  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+| Kind | Example policy | Input to extract |
+| --- | --- | --- |
+| `telemetry` | `auth-latency` | Card authorization p95 in milliseconds |
+| `error` | `transfer-errors` | Percentage of transfers returning an error |
+| `system` | `db-connections` | Percentage of ledger database connections in use |
+
+Only send synthetic measurements. Exclude account, customer and payment information from every field, including identifiers.
+
+## Interpret the receipt
+
+- A valid envelope and successful worker handoff return `202` with a receipt URL in `Location`. A retained duplicate returns the existing receipt with `200`.
+- A malformed envelope can fail synchronously. Other validation happens after handoff. Poll the receipt while it says `accepted` or `retrying`.
+- `published` means Kafka accepted the raw observation. The policy decision follows separately. `rejected` means the worker declined the payload. `failed` indicates an unrecoverable registration error or exhausted retries.
+- `429` signals a per-bank rate limit. `503` indicates unavailable admission capacity or Redis. Respect `Retry-After` and reuse the same event ID for a retry.
+- A token from a different bank cannot read this receipt. Initial receipts expire after two minutes. Updated receipts expire after 24 hours. Situation Management independently deduplicates observations by bank and ID in MySQL.
+
+## Investigate and respond
+
+After the observation has reached Situation Management, inspect the resulting situation.
+
+```powershell
+$snapshot = Invoke-RestMethod "$api/snapshot" -Headers $operator
+$row = $snapshot.events | Where-Object { $_.bank -eq $event.bank -and $_.eventId -eq $event.eventId }
+$row
+if ($row.situationId) {
+    $uri = "$api/situations/$($row.situationId)"
+    Invoke-RestMethod $uri -Headers $operator
+    Invoke-RestMethod "$uri/audit" -Headers $operator
 }
-JSON
-curl -sS "$api/events/evt-demo-1"
 ```
 
-All ten fields are required. Choose a bank from `meridian`, `apex`, `crest`, `atlas` or `harbor`. Check `GET /api/v1/policies` for each rule's kind, unit and threshold. The timestamp needs an ISO 8601 time zone. Use a new event ID for each observation, and reuse it only to retry that observation.
+An event outcome is `filtered`, `opened` or `grouped`. Only the latter two have a situation ID. An open situation can be acknowledged or resolved. Acknowledged situations can be resolved. Invalid transitions return `409`. POST requests for these actions take no body.
 
-## Follow an event
+`GET /situations/statistics?from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z` includes situations first seen at or after the start and before the end. Means use seconds since first observation and exclude missing completion timestamps. The dashboard snapshot contains up to 5,000 recent events and 500 situations, each with its latest 20 samples.
 
-1. Registration checks the JSON envelope, the 32 KiB request limit and the event ID. IDs accept 1–128 ASCII letters, digits, hyphens or underscores. Up to 64 jobs can be in flight, including retries. A full worker returns `503` with `Retry-After: 1`.
-2. A successful handoff returns `202 Accepted` with the receipt URL in `Location`. The background task validates the other fields. Invalid observations receive a `rejected` receipt and never reach the publisher.
-3. To exercise a failed send, add the HTTP header `X-Simulate-Failure: once` to a fresh event. A failed publish puts that event in the retry outbox for one second. The retry uses the original ID. Poll the receipt while its state is `accepted` or `retrying`.
-4. A `processed` receipt reports `filtered`, `opened`, `grouped` or `duplicate`. A consumer exception produces a `failed` receipt. The dashboard shows accepted observations that reached the engine.
+## Edit a policy
 
-An example receipt after a successful retry on a fresh server looks like this.
+Read `GET /policies`, then send the current version with the new threshold or enabled flag. An example PATCH to `/policies/auth-latency` with an administrator token follows.
 
 ```json
-{"eventId":"evt-demo-1","state":"processed","attempts":2,"outcome":"opened","situationId":"SIT-1042"}
+{"version":1,"threshold":950,"enabled":true}
 ```
 
-Registration retains all active receipts and the last 500 completed receipts. Resubmitting a retained ID returns its existing receipt with `200`, even if the payload has changed. The engine separately remembers the last 20,000 processed IDs. The worker, retry outbox and engine are all in memory. A process exit can lose an event after `202` and clears all history.
-
-## Routes
-
-All routes use the prefix `/api/v1`. Browser writes must originate from the local server.
-
-| Method | Path | Result |
-| --- | --- | --- |
-| POST | `/events` | Hand off one observation |
-| GET | `/events/:eventId` | Read the registration receipt |
-| GET | `/events` | List recent observations, newest arrival first |
-| GET | `/situations` | List situations by last activity |
-| GET | `/situations/:id` | Read one situation with its recent evidence |
-| POST | `/situations/:id/acknowledge` | Acknowledge an open situation |
-| POST | `/situations/:id/resolve` | Close an open or acknowledged situation |
-| GET | `/situations/statistics` | Read totals and mean response times in seconds |
-| GET | `/policies` | List the current rules |
-| PATCH | `/policies/:id` | Change future evaluations with `{"threshold":950,"enabled":true}`. Either field can be omitted |
-| GET | `/snapshot` | Read events, situations, policies and stats together |
-
-Situation actions take no body and return the updated situation. Unknown IDs return `404` and invalid status changes return `409`. Errors use a JSON object with an `error` message.
+The MongoDB update compares the version and increments it atomically. Stale edits return `409`. Rules apply to future evaluations across banks. Each retained observation carries the policy version and threshold that produced its decision.

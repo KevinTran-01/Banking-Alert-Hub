@@ -1,0 +1,11 @@
+**
+!pom.xml
+!contracts/
+!contracts/**
+!service-support/
+!service-support/**
+!services/
+!services/**
+**/target/
+**/.env
+**/.git/

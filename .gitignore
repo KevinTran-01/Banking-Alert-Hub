@@ -8,3 +8,8 @@ coverage/
 Thumbs.db
 .vscode/
 .idea/
+target/
+*.iml
+.classpath
+.project
+.settings/

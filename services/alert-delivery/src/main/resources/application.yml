@@ -1,0 +1,12 @@
+spring:
+  config:
+    import: classpath:banking-events-defaults.properties
+  application:
+    name: alert-delivery
+  task:
+    scheduling:
+      pool:
+        size: 2
+delivery:
+  mode: ${DELIVERY_MODE:log}
+  routing-key: ${PAGERDUTY_ROUTING_KEY:}

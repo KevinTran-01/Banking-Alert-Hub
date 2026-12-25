@@ -1,0 +1,14 @@
+spring:
+  config:
+    import: classpath:banking-events-defaults.properties
+  application:
+    name: policy-evaluation
+  kafka:
+    streams:
+      application-id: banking-events-policy-v1
+      properties:
+        processing.guarantee: exactly_once_v2
+        replication.factor: 1
+        commit.interval.ms: 250
+        default.key.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
+        default.value.serde: org.apache.kafka.common.serialization.Serdes$StringSerde

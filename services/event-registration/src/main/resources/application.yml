@@ -1,0 +1,13 @@
+spring:
+  config:
+    import: classpath:banking-events-defaults.properties
+  application:
+    name: event-registration
+  data:
+    redis:
+      timeout: 1s
+      connect-timeout: 2s
+  datasource:
+    hikari:
+      maximum-pool-size: 6
+      connection-timeout: 3000
