@@ -1,0 +1,13 @@
+{
+  "name": "banking-event-processing-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A banking incident simulator with live event filtering and correlation.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server/index.js",
+    "replay": "node server/replay.js",
+    "test": "node --test",
+    "build": "node tools/standalone.js"
+  }
+}

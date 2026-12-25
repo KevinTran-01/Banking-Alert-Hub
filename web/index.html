@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0e14">
+  <title>Banking Event Processing Platform · Operations overview</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="engine.js"></script>
+  <script defer src="demo.js"></script>
+  <script defer src="icons.js"></script>
+  <script defer src="charts.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a href="#overview" class="brand">
+        <img src="icon.svg" alt="" width="35" height="35">
+        <span>Banking Event <br>Processing Platform</span>
+      </a>
+      <nav aria-label="Main navigation" id="nav"></nav>
+      <div class="tools">
+        <button id="live" class="live" data-action="pause"></button>
+        <button id="help" class="icon-button" data-action="help" aria-label="Demo guide" title="Demo guide"></button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <noscript>Enable JavaScript to run the Banking Event Processing Platform simulation.</noscript>
+  </main>
+  <footer class="wrap">
+    <span id="source"></span><span>All times UTC</span>
+  </footer>
+  <dialog id="panel" aria-labelledby="panel-title"></dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>
